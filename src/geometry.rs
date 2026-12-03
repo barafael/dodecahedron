@@ -10,11 +10,13 @@ const PHI: f32 = 1.618_034;
 
 pub struct Dodecahedron {
     /// The 20 corners.
+    // TODO: known sizes. Make arrays in this datastructure instead.
     pub vertices: Vec<Vec3>,
     /// The 30 edges, as index pairs into `vertices`.
     pub edges: Vec<(usize, usize)>,
     /// The 12 faces: outward unit normal, distance from the origin (inradius),
     /// and the 5 corner indices in counter-clockwise order seen from outside.
+    // TODO: why store distance? Should be constant for all faces?
     pub faces: Vec<Face>,
 }
 
