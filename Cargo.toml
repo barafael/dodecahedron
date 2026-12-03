@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-bevy = { version = "0.20.1", features = ["bevy_feathers"] }
+bevy = { version = "0.20.1", features = ["bevy_dev_tools", "bevy_feathers", "render_dev_tools"] }
 
 # Bevy is slow in debug builds; optimize dependencies but keep our code fast to compile.
 [profile.dev]

@@ -4,12 +4,14 @@
 //! Controls:
 //!   - drag with the left mouse button to orbit the camera around the dodecahedron
 //!   - scroll to zoom in / out
-//!   - the panel in the top left shows the frame rate and adjusts reflectivity, bounces, edge thickness and node radius
+//!   - the frame rate is shown in the top left corner (Bevy's FPS overlay)
+//!   - the panel below it adjusts reflectivity, bounces, edge thickness and node radius
 //!
 //! Parameters can be set on the command line, e.g.:
 //!     cargo run -- --edge-thickness 0.08
 
 use bevy::{
+    dev_tools::fps_overlay::FpsOverlayPlugin,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
@@ -26,7 +28,7 @@ use mirror::{HalfMirrorMaterial, MirrorPlugin, MirrorSettings};
 const MIN_DISTANCE: f32 = 2.5;
 /// Farthest the camera may get from the origin.
 const MAX_DISTANCE: f32 = 40.0;
-const BACKGROUND: Color = Color::srgb(0.95, 0.95, 0.95);
+const BACKGROUND: Color = Color::srgb(0.02, 0.02, 0.025);
 const NODE_COLOR: Color = Color::srgb(0.55, 0.55, 0.55);
 const EDGE_COLOR: Color = Color::BLACK;
 
@@ -124,7 +126,11 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((MirrorPlugin, ui::ControlsPlugin))
+        .add_plugins((
+            MirrorPlugin,
+            ui::ControlsPlugin,
+            FpsOverlayPlugin::default(),
+        ))
         .insert_resource(Config::from_args())
         .insert_resource(ClearColor(BACKGROUND))
         .insert_resource(GlobalAmbientLight {

@@ -1,10 +1,8 @@
-//! A Feathers panel in the top left corner: the frame rate, and sliders for the
-//! live-adjustable parameters in [`Config`].
+//! A Feathers panel with sliders for the live-adjustable parameters in [`Config`].
 //!
 //! The sliders only write to [`Config`]; `apply_config` in `main.rs` carries the
 //! changes over to the scene.
 
-use bevy::diagnostic::{DiagnosticsStore, FrameTimeDiagnosticsPlugin};
 use bevy::feathers::{
     FeathersPlugins,
     controls::FeathersSlider,
@@ -22,10 +20,9 @@ pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins((FeathersPlugins, FrameTimeDiagnosticsPlugin::default()))
+        app.add_plugins(FeathersPlugins)
             .insert_resource(UiTheme(create_dark_theme()))
-            .add_systems(Startup, spawn_panel)
-            .add_systems(Update, update_fps_text);
+            .add_systems(Startup, spawn_panel);
     }
 }
 
@@ -89,7 +86,8 @@ fn spawn_panel(mut commands: Commands, cfg: Res<Config>) {
         Node {
             position_type: PositionType::Absolute,
             left: px(12),
-            top: px(12),
+            // Below Bevy's FPS overlay (text and frame time graph) in the top left corner.
+            top: px(112),
             width: px(240),
             flex_direction: FlexDirection::Column,
             row_gap: px(8),
@@ -98,38 +96,9 @@ fn spawn_panel(mut commands: Commands, cfg: Res<Config>) {
         }
         ThemeBackgroundColor(tokens::WINDOW_BG)
         Children [
-            @label("FPS: –") FpsText
-            --
             {sliders}
         ]
     });
-}
-
-/// Marks the frame rate text.
-#[derive(Component, Clone, Copy, Default)]
-struct FpsText;
-
-/// Refreshes the frame rate text a few times per second (every frame would be unreadable).
-fn update_fps_text(
-    diagnostics: Res<DiagnosticsStore>,
-    time: Res<Time>,
-    mut text: Query<&mut Text, With<FpsText>>,
-    mut since_update: Local<f32>,
-) {
-    *since_update += time.delta_secs();
-    if *since_update < 0.25 {
-        return;
-    }
-    *since_update = 0.0;
-    let Some(fps) = diagnostics
-        .get(&FrameTimeDiagnosticsPlugin::FPS)
-        .and_then(|d| d.smoothed())
-    else {
-        return;
-    };
-    for mut t in &mut text {
-        t.0 = format!("FPS: {fps:.0}");
-    }
 }
 
 fn param_slider(p: &Param, value: f32) -> impl Scene + use<> {
