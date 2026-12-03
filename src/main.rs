@@ -1,10 +1,21 @@
-//! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin,
-//! with a camera orbiting around it.
+//! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin.
 //!
-//! Edge thickness can be set on the command line:
+//! Controls:
+//!   - drag with the left mouse button to orbit the camera around the dodecahedron
+//!   - scroll to zoom in / out
+//!
+//! Parameters can be set on the command line, e.g.:
 //!     cargo run -- --edge-thickness 0.08
 
+use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
+
+/// Closest the camera may get to the origin (the dodecahedron's circumradius is √3 ≈ 1.73).
+const MIN_DISTANCE: f32 = 2.5;
+/// Farthest the camera may get from the origin.
+const MAX_DISTANCE: f32 = 40.0;
+/// Pixel-based scroll deltas (touchpads) are divided by this to get "notches".
+const PIXELS_PER_NOTCH: f32 = 40.0;
 
 /// Tunable parameters for the scene.
 #[derive(Resource, Clone, Debug)]
@@ -13,12 +24,12 @@ struct Config {
     edge_thickness: f32,
     /// Radius of the node spheres (world units).
     node_radius: f32,
-    /// Distance from the camera to the origin.
-    orbit_radius: f32,
-    /// Height of the camera above the XZ plane.
-    orbit_height: f32,
-    /// Orbit speed in radians per second.
-    orbit_speed: f32,
+    /// Initial distance from the camera to the origin.
+    distance: f32,
+    /// Camera rotation per pixel of mouse drag (radians).
+    rotate_speed: f32,
+    /// Zoom factor per scroll notch: each notch scales the distance by e^(∓zoom_speed).
+    zoom_speed: f32,
 }
 
 impl Default for Config {
@@ -26,9 +37,9 @@ impl Default for Config {
         Self {
             edge_thickness: 0.05,
             node_radius: 0.1,
-            orbit_radius: 6.0,
-            orbit_height: 2.0,
-            orbit_speed: 0.5,
+            distance: 6.0,
+            rotate_speed: 0.008,
+            zoom_speed: 0.1,
         }
     }
 }
@@ -42,9 +53,9 @@ impl Config {
             let target = match flag.as_str() {
                 "--edge-thickness" => &mut cfg.edge_thickness,
                 "--node-radius" => &mut cfg.node_radius,
-                "--orbit-radius" => &mut cfg.orbit_radius,
-                "--orbit-height" => &mut cfg.orbit_height,
-                "--orbit-speed" => &mut cfg.orbit_speed,
+                "--distance" => &mut cfg.distance,
+                "--rotate-speed" => &mut cfg.rotate_speed,
+                "--zoom-speed" => &mut cfg.zoom_speed,
                 other => {
                     eprintln!("unknown argument: {other}");
                     std::process::exit(2);
@@ -62,12 +73,22 @@ impl Config {
     }
 }
 
+/// A camera that sits on a sphere around the origin and always looks at it.
+/// Its orientation is the `Transform` rotation; its position is derived from that and `distance`.
 #[derive(Component)]
-struct OrbitCamera;
+struct OrbitCamera {
+    distance: f32,
+}
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                title: "Dodecahedron — drag to rotate, scroll to zoom".into(),
+                ..default()
+            }),
+            ..default()
+        }))
         .insert_resource(Config::from_args())
         .insert_resource(ClearColor(Color::srgb(0.95, 0.95, 0.95)))
         .insert_resource(GlobalAmbientLight {
@@ -75,7 +96,7 @@ fn main() {
             ..default()
         })
         .add_systems(Startup, setup)
-        .add_systems(Update, orbit_camera)
+        .add_systems(Update, orbit_controls)
         .run();
 }
 
@@ -163,36 +184,57 @@ fn setup(
         ));
     }
 
-    commands.spawn((
-        DirectionalLight {
-            illuminance: 8_000.0,
-            ..default()
-        },
-        Transform::from_xyz(4.0, 8.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-
-    commands.spawn((
-        Camera3d::default(),
-        OrbitCamera,
-        Transform::from_xyz(cfg.orbit_radius, cfg.orbit_height, 0.0)
-            .looking_at(Vec3::ZERO, Vec3::Y),
-    ));
+    let distance = cfg.distance.clamp(MIN_DISTANCE, MAX_DISTANCE);
+    commands
+        .spawn((
+            Camera3d::default(),
+            OrbitCamera { distance },
+            Transform::from_translation(Vec3::new(3.0, 1.0, 0.0).normalize() * distance)
+                .looking_at(Vec3::ZERO, Vec3::Y),
+        ))
+        // The light is attached to the camera (shining from its upper right), so the
+        // dodecahedron is lit the same way whichever side you look at it from.
+        .with_child((
+            DirectionalLight {
+                illuminance: 8_000.0,
+                ..default()
+            },
+            Transform::default().looking_to(Vec3::new(-0.4, -0.6, -1.0), Vec3::Y),
+        ));
 }
 
-/// Moves the camera on a circle around the Y axis, always looking at the origin.
+/// Left-drag rotates the camera around the origin, scrolling changes its distance.
 /// The dodecahedron itself is never touched.
-fn orbit_camera(
-    time: Res<Time>,
+fn orbit_controls(
+    buttons: Res<ButtonInput<MouseButton>>,
+    motion: Res<AccumulatedMouseMotion>,
+    scroll: Res<AccumulatedMouseScroll>,
     cfg: Res<Config>,
-    mut cams: Query<&mut Transform, With<OrbitCamera>>,
+    mut cams: Query<(&mut Transform, &mut OrbitCamera)>,
 ) {
-    let angle = time.elapsed_secs() * cfg.orbit_speed;
-    for mut t in &mut cams {
-        *t = Transform::from_xyz(
-            cfg.orbit_radius * angle.cos(),
-            cfg.orbit_height,
-            cfg.orbit_radius * angle.sin(),
-        )
-        .looking_at(Vec3::ZERO, Vec3::Y);
+    let drag = if buttons.pressed(MouseButton::Left) {
+        motion.delta
+    } else {
+        Vec2::ZERO
+    };
+    let notches = match scroll.unit {
+        MouseScrollUnit::Line => scroll.delta.y,
+        MouseScrollUnit::Pixel => scroll.delta.y / PIXELS_PER_NOTCH,
+    };
+
+    for (mut transform, mut orbit) in &mut cams {
+        if drag != Vec2::ZERO {
+            // Rotate about the camera's own up and right axes rather than the world's,
+            // so there are no poles and the dodecahedron can be viewed from any angle.
+            let yaw = Quat::from_rotation_y(-drag.x * cfg.rotate_speed);
+            let pitch = Quat::from_rotation_x(-drag.y * cfg.rotate_speed);
+            transform.rotation = (transform.rotation * yaw * pitch).normalize();
+        }
+        if notches != 0.0 {
+            orbit.distance = (orbit.distance * (-notches * cfg.zoom_speed).exp())
+                .clamp(MIN_DISTANCE, MAX_DISTANCE);
+        }
+        // The camera looks down its local -Z, so placing it on its local +Z keeps it aimed at the origin.
+        transform.translation = transform.rotation * Vec3::Z * orbit.distance;
     }
 }
