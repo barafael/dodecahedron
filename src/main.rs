@@ -1,4 +1,5 @@
-//! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin.
+//! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin,
+//! whose faces are inward-facing half-reflective mirrors (see `mirror.rs`).
 //!
 //! Controls:
 //!   - drag with the left mouse button to orbit the camera around the dodecahedron
@@ -10,10 +11,20 @@
 use bevy::input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 
+mod geometry;
+mod mirror;
+
+use geometry::Dodecahedron;
+use mirror::{HalfMirrorMaterial, MirrorPlugin, MirrorSettings};
+
 /// Closest the camera may get to the origin (the dodecahedron's circumradius is √3 ≈ 1.73).
 const MIN_DISTANCE: f32 = 2.5;
 /// Farthest the camera may get from the origin.
 const MAX_DISTANCE: f32 = 40.0;
+const BACKGROUND: Color = Color::srgb(0.95, 0.95, 0.95);
+const NODE_COLOR: Color = Color::srgb(0.55, 0.55, 0.55);
+const EDGE_COLOR: Color = Color::BLACK;
+
 /// Pixel-based scroll deltas (touchpads) are divided by this to get "notches".
 const PIXELS_PER_NOTCH: f32 = 40.0;
 
@@ -30,6 +41,10 @@ struct Config {
     rotate_speed: f32,
     /// Zoom factor per scroll notch: each notch scales the distance by e^(∓zoom_speed).
     zoom_speed: f32,
+    /// Fraction of light the faces reflect back inwards, 0..=1; the rest passes through.
+    reflectivity: f32,
+    /// Maximum number of reflections traced inside the dodecahedron.
+    bounces: u32,
 }
 
 impl Default for Config {
@@ -40,6 +55,8 @@ impl Default for Config {
             distance: 6.0,
             rotate_speed: 0.008,
             zoom_speed: 0.1,
+            reflectivity: 0.7,
+            bounces: 32,
         }
     }
 }
@@ -47,24 +64,26 @@ impl Default for Config {
 impl Config {
     /// Read overrides from the command line (`--edge-thickness <f32>`, etc.).
     fn from_args() -> Self {
+        fn value<T: std::str::FromStr>(flag: &str, v: Option<String>) -> T {
+            v.and_then(|v| v.parse().ok()).unwrap_or_else(|| {
+                eprintln!("{flag} expects a number");
+                std::process::exit(2);
+            })
+        }
         let mut cfg = Self::default();
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
-            let target = match flag.as_str() {
-                "--edge-thickness" => &mut cfg.edge_thickness,
-                "--node-radius" => &mut cfg.node_radius,
-                "--distance" => &mut cfg.distance,
-                "--rotate-speed" => &mut cfg.rotate_speed,
-                "--zoom-speed" => &mut cfg.zoom_speed,
+            let v = args.next();
+            match flag.as_str() {
+                "--edge-thickness" => cfg.edge_thickness = value(&flag, v),
+                "--node-radius" => cfg.node_radius = value(&flag, v),
+                "--distance" => cfg.distance = value(&flag, v),
+                "--rotate-speed" => cfg.rotate_speed = value(&flag, v),
+                "--zoom-speed" => cfg.zoom_speed = value(&flag, v),
+                "--reflectivity" => cfg.reflectivity = value(&flag, v),
+                "--bounces" => cfg.bounces = value(&flag, v),
                 other => {
                     eprintln!("unknown argument: {other}");
-                    std::process::exit(2);
-                }
-            };
-            match args.next().and_then(|v| v.parse().ok()) {
-                Some(v) => *target = v,
-                None => {
-                    eprintln!("{flag} expects a number");
                     std::process::exit(2);
                 }
             }
@@ -89,8 +108,9 @@ fn main() {
             }),
             ..default()
         }))
+        .add_plugins(MirrorPlugin)
         .insert_resource(Config::from_args())
-        .insert_resource(ClearColor(Color::srgb(0.95, 0.95, 0.95)))
+        .insert_resource(ClearColor(BACKGROUND))
         .insert_resource(GlobalAmbientLight {
             brightness: 400.0,
             ..default()
@@ -100,67 +120,30 @@ fn main() {
         .run();
 }
 
-/// The 20 vertices of a regular dodecahedron centered at the origin
-/// (circumradius √3, edge length 2/φ).
-fn dodecahedron_vertices() -> Vec<Vec3> {
-    let phi = (1.0 + 5.0_f32.sqrt()) / 2.0;
-    let inv = 1.0 / phi;
-    let mut v = Vec::with_capacity(20);
-    for x in [-1.0, 1.0] {
-        for y in [-1.0, 1.0] {
-            for z in [-1.0, 1.0] {
-                v.push(Vec3::new(x, y, z));
-            }
-        }
-    }
-    for a in [-1.0, 1.0] {
-        for b in [-1.0, 1.0] {
-            v.push(Vec3::new(0.0, a * inv, b * phi));
-            v.push(Vec3::new(a * inv, b * phi, 0.0));
-            v.push(Vec3::new(a * phi, 0.0, b * inv));
-        }
-    }
-    v
-}
-
-/// The 30 edges: every pair of vertices at exactly edge length apart.
-fn dodecahedron_edges(verts: &[Vec3]) -> Vec<(usize, usize)> {
-    let edge_len = 2.0 / ((1.0 + 5.0_f32.sqrt()) / 2.0);
-    let mut edges = Vec::new();
-    for i in 0..verts.len() {
-        for j in (i + 1)..verts.len() {
-            if (verts[i].distance(verts[j]) - edge_len).abs() < 1e-3 {
-                edges.push((i, j));
-            }
-        }
-    }
-    debug_assert_eq!(edges.len(), 30);
-    edges
-}
-
 fn setup(
     mut commands: Commands,
     cfg: Res<Config>,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut mirror_materials: ResMut<Assets<HalfMirrorMaterial>>,
 ) {
-    let verts = dodecahedron_vertices();
-    let edges = dodecahedron_edges(&verts);
+    let dodeca = Dodecahedron::new();
+    let verts = &dodeca.vertices;
 
     let node_mesh = meshes.add(Sphere::new(cfg.node_radius).mesh().ico(3).unwrap());
     let node_mat = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.55, 0.55, 0.55),
+        base_color: NODE_COLOR,
         perceptual_roughness: 0.6,
         ..default()
     });
     let edge_mat = materials.add(StandardMaterial {
-        base_color: Color::BLACK,
+        base_color: EDGE_COLOR,
         perceptual_roughness: 0.8,
         ..default()
     });
 
     // Nodes
-    for &p in &verts {
+    for &p in verts {
         commands.spawn((
             Mesh3d(node_mesh.clone()),
             MeshMaterial3d(node_mat.clone()),
@@ -170,7 +153,7 @@ fn setup(
 
     // Edges: a unit-height cylinder along +Y, scaled to length and rotated onto the edge.
     let edge_mesh = meshes.add(Cylinder::new(cfg.edge_thickness / 2.0, 1.0));
-    for (i, j) in edges {
+    for &(i, j) in &dodeca.edges {
         let (a, b) = (verts[i], verts[j]);
         let dir = b - a;
         commands.spawn((
@@ -183,6 +166,23 @@ fn setup(
             },
         ));
     }
+
+    // Faces: inward-facing half-mirrors, ray-traced in the shader.
+    commands.spawn((
+        Mesh3d(meshes.add(dodeca.face_mesh())),
+        MeshMaterial3d(mirror_materials.add(HalfMirrorMaterial::new(
+            &dodeca,
+            &MirrorSettings {
+                reflectivity: cfg.reflectivity,
+                max_bounces: cfg.bounces,
+                edge_radius: cfg.edge_thickness / 2.0,
+                node_radius: cfg.node_radius,
+                node_color: NODE_COLOR,
+                edge_color: EDGE_COLOR,
+                background: BACKGROUND,
+            },
+        ))),
+    ));
 
     let distance = cfg.distance.clamp(MIN_DISTANCE, MAX_DISTANCE);
     commands
