@@ -1,5 +1,6 @@
 //! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin,
-//! whose faces are inward-facing half-reflective mirrors (see `mirror.rs`).
+//! whose faces are inward-facing half-reflective mirrors (see `mirror.rs`), with
+//! colored LEDs along the inside of every edge (see `leds.rs`).
 //!
 //! Controls:
 //!   - drag with the left mouse button to orbit the camera around the dodecahedron
@@ -11,13 +12,13 @@
 //!     cargo run -- --edge-thickness 0.08
 
 use bevy::{
-    dev_tools::fps_overlay::FpsOverlayPlugin,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
 };
 
 mod geometry;
+mod leds;
 mod mirror;
 mod ui;
 
@@ -28,6 +29,35 @@ use mirror::{HalfMirrorMaterial, MirrorPlugin, MirrorSettings};
 const MIN_DISTANCE: f32 = 2.5;
 /// Farthest the camera may get from the origin.
 const MAX_DISTANCE: f32 = 40.0;
+
+// Live-adjustable parameter ranges. The UI sliders and the command-line parser
+// share these so they cannot drift apart.
+pub const MAX_BOUNCES: u32 = 64;
+pub const MIN_EDGE_THICKNESS: f32 = 0.005;
+pub const MAX_EDGE_THICKNESS: f32 = 0.2;
+pub const MIN_NODE_RADIUS: f32 = 0.02;
+pub const MAX_NODE_RADIUS: f32 = 0.3;
+const MIN_ROTATE_SPEED: f32 = 0.0001;
+const MAX_ROTATE_SPEED: f32 = 0.1;
+const MIN_ZOOM_SPEED: f32 = 0.001;
+const MAX_ZOOM_SPEED: f32 = 1.0;
+
+const USAGE: &str = "\
+Dodecahedron — drag to rotate, scroll to zoom
+
+Usage: dodecahedron [OPTIONS]
+
+Options:
+  --edge-thickness <f32>  Edge cylinder diameter (0.005..=0.2, default 0.05)
+  --node-radius <f32>     Node sphere radius (0.02..=0.3, default 0.1)
+  --distance <f32>        Initial camera distance (2.5..=40, default 6)
+  --rotate-speed <f32>    Radians per pixel of drag (default 0.008)
+  --zoom-speed <f32>      Zoom exponent per scroll notch (default 0.1)
+  --reflectivity <f32>    Reflected fraction per face, 0..=1 (default 0.7)
+  --bounces <u32>         Maximum traced reflections, 0..=64 (default 32)
+  -h, --help              Print this help
+";
+
 const BACKGROUND: Color = Color::srgb(0.02, 0.02, 0.025);
 const NODE_COLOR: Color = Color::srgb(0.55, 0.55, 0.55);
 const EDGE_COLOR: Color = Color::BLACK;
@@ -82,6 +112,10 @@ impl Config {
         let mut cfg = Self::default();
         let mut args = std::env::args().skip(1);
         while let Some(flag) = args.next() {
+            if flag == "--help" || flag == "-h" {
+                print!("{USAGE}");
+                std::process::exit(0);
+            }
             let v = args.next();
             match flag.as_str() {
                 "--edge-thickness" => cfg.edge_thickness = value(&flag, v),
@@ -97,7 +131,50 @@ impl Config {
                 }
             }
         }
+        cfg.sanitize();
         cfg
+    }
+
+    /// Clamp every value into a range the scene can render. Non-finite floats
+    /// (e.g. `NaN` or `inf`) fall back to their defaults.
+    fn sanitize(&mut self) {
+        let defaults = Self::default();
+        self.edge_thickness = clamp_finite(
+            self.edge_thickness,
+            MIN_EDGE_THICKNESS,
+            MAX_EDGE_THICKNESS,
+            defaults.edge_thickness,
+        );
+        self.node_radius = clamp_finite(
+            self.node_radius,
+            MIN_NODE_RADIUS,
+            MAX_NODE_RADIUS,
+            defaults.node_radius,
+        );
+        self.distance = clamp_finite(self.distance, MIN_DISTANCE, MAX_DISTANCE, defaults.distance);
+        self.rotate_speed = clamp_finite(
+            self.rotate_speed,
+            MIN_ROTATE_SPEED,
+            MAX_ROTATE_SPEED,
+            defaults.rotate_speed,
+        );
+        self.zoom_speed = clamp_finite(
+            self.zoom_speed,
+            MIN_ZOOM_SPEED,
+            MAX_ZOOM_SPEED,
+            defaults.zoom_speed,
+        );
+        self.reflectivity = clamp_finite(self.reflectivity, 0.0, 1.0, defaults.reflectivity);
+        self.bounces = self.bounces.min(MAX_BOUNCES);
+    }
+}
+
+/// Clamp `value` to `min..=max`, replacing non-finite values with `fallback`.
+fn clamp_finite(value: f32, min: f32, max: f32, fallback: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(min, max)
+    } else {
+        fallback
     }
 }
 
@@ -126,11 +203,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((
-            MirrorPlugin,
-            ui::ControlsPlugin,
-            FpsOverlayPlugin::default(),
-        ))
+        .add_plugins((MirrorPlugin, ui::ControlsPlugin))
         .insert_resource(Config::from_args())
         .insert_resource(ClearColor(BACKGROUND))
         .insert_resource(GlobalAmbientLight {
@@ -235,7 +308,7 @@ fn apply_config(
     mirrors: Query<&MeshMaterial3d<HalfMirrorMaterial>>,
     mut mirror_materials: ResMut<Assets<HalfMirrorMaterial>>,
 ) {
-    if !cfg.is_changed() || cfg.is_added() {
+    if !cfg.is_changed() {
         return;
     }
     for mut t in &mut nodes {
@@ -249,7 +322,7 @@ fn apply_config(
         if let Some(mut material) = mirror_materials.get_mut(&handle.0) {
             let scene = &mut material.scene;
             scene.reflectivity = cfg.reflectivity.clamp(0.0, 1.0);
-            scene.max_bounces = cfg.bounces;
+            scene.max_bounces = cfg.bounces.min(MAX_BOUNCES);
             scene.edge_radius = cfg.edge_thickness / 2.0;
             scene.node_radius = cfg.node_radius;
         }
@@ -257,7 +330,8 @@ fn apply_config(
 }
 
 /// Whether the mouse pointer is over a UI element.
-// TODO: This seems too manual. Bevy-picking, or skip entirely? Or is this necessary?
+/// Bevy's picking `HoverMap` already tracks UI nodes, so filtering its hits by
+/// `Node` gives the answer without any extra input bookkeeping.
 fn pointer_over_ui(hover_map: &HoverMap, ui_nodes: &Query<(), With<Node>>) -> bool {
     hover_map
         .get(&PointerId::Mouse)
@@ -267,6 +341,8 @@ fn pointer_over_ui(hover_map: &HoverMap, ui_nodes: &Query<(), With<Node>>) -> bo
 /// Left-drag rotates the camera around the origin, scrolling changes its distance.
 /// Drags that start on the UI panel, and scrolling over it, are left to the UI.
 /// The dodecahedron itself is never touched.
+// Bevy systems take their parameters as arguments; this one legitimately needs all eight.
+#[allow(clippy::too_many_arguments)]
 fn orbit_controls(
     buttons: Res<ButtonInput<MouseButton>>,
     motion: Res<AccumulatedMouseMotion>,
@@ -308,5 +384,59 @@ fn orbit_controls(
         }
         // The camera looks down its local -Z, so placing it on its local +Z keeps it aimed at the origin.
         transform.translation = transform.rotation * Vec3::Z * orbit.distance;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out_of_range_config() -> Config {
+        Config {
+            edge_thickness: 10.0,
+            node_radius: 0.0,
+            distance: 1.0,
+            rotate_speed: -1.0,
+            zoom_speed: 100.0,
+            reflectivity: 2.0,
+            bounces: 999,
+        }
+    }
+
+    #[test]
+    fn sanitize_clamps_values_into_range() {
+        let mut cfg = out_of_range_config();
+        cfg.sanitize();
+
+        assert_eq!(cfg.edge_thickness, MAX_EDGE_THICKNESS);
+        assert_eq!(cfg.node_radius, MIN_NODE_RADIUS);
+        assert_eq!(cfg.distance, MIN_DISTANCE);
+        assert_eq!(cfg.rotate_speed, MIN_ROTATE_SPEED);
+        assert_eq!(cfg.zoom_speed, MAX_ZOOM_SPEED);
+        assert_eq!(cfg.reflectivity, 1.0);
+        assert_eq!(cfg.bounces, MAX_BOUNCES);
+    }
+
+    #[test]
+    fn sanitize_replaces_non_finite_values_with_defaults() {
+        let defaults = Config::default();
+        let mut cfg = Config {
+            edge_thickness: f32::NAN,
+            node_radius: f32::INFINITY,
+            distance: f32::NEG_INFINITY,
+            rotate_speed: f32::NAN,
+            zoom_speed: f32::INFINITY,
+            reflectivity: f32::NAN,
+            bounces: 0,
+        };
+        cfg.sanitize();
+
+        assert_eq!(cfg.edge_thickness, defaults.edge_thickness);
+        assert_eq!(cfg.node_radius, defaults.node_radius);
+        assert_eq!(cfg.distance, defaults.distance);
+        assert_eq!(cfg.rotate_speed, defaults.rotate_speed);
+        assert_eq!(cfg.zoom_speed, defaults.zoom_speed);
+        assert_eq!(cfg.reflectivity, defaults.reflectivity);
+        assert_eq!(cfg.bounces, 0);
     }
 }

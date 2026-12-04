@@ -6,7 +6,7 @@ use bevy::mesh::Indices;
 use bevy::prelude::*;
 use bevy::render::render_resource::PrimitiveTopology;
 
-const PHI: f32 = 1.618_034;
+const PHI: f32 = std::f32::consts::GOLDEN_RATIO;
 
 pub struct Dodecahedron {
     /// The 20 corners.
@@ -14,15 +14,15 @@ pub struct Dodecahedron {
     pub vertices: Vec<Vec3>,
     /// The 30 edges, as index pairs into `vertices`.
     pub edges: Vec<(usize, usize)>,
-    /// The 12 faces: outward unit normal, distance from the origin (inradius),
-    /// and the 5 corner indices in counter-clockwise order seen from outside.
-    // TODO: why store distance? Should be constant for all faces?
+    /// The 12 faces: outward unit normal and the 5 corner indices in
+    /// counter-clockwise order seen from outside.
     pub faces: Vec<Face>,
+    /// Distance from the origin to every face (all faces are congruent).
+    pub inradius: f32,
 }
 
 pub struct Face {
     pub normal: Vec3,
-    pub distance: f32,
     pub corners: [usize; 5],
 }
 
@@ -30,11 +30,12 @@ impl Dodecahedron {
     pub fn new() -> Self {
         let vertices = vertices();
         let edges = edges(&vertices);
-        let faces = faces(&vertices);
+        let (faces, inradius) = faces(&vertices);
         Self {
             vertices,
             edges,
             faces,
+            inradius,
         }
     }
 
@@ -57,7 +58,7 @@ impl Dodecahedron {
         }
         Mesh::new(
             PrimitiveTopology::TriangleList,
-            RenderAssetUsages::MAIN_WORLD | RenderAssetUsages::RENDER_WORLD,
+            RenderAssetUsages::RENDER_WORLD,
         )
         .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
         .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
@@ -101,7 +102,8 @@ fn edges(verts: &[Vec3]) -> Vec<(usize, usize)> {
 }
 
 /// Face normals point at the 12 vertices of the dual icosahedron: (0, ±φ, ±1) and its cyclic permutations.
-fn faces(verts: &[Vec3]) -> Vec<Face> {
+/// Returns the faces and their common distance from the origin.
+fn faces(verts: &[Vec3]) -> (Vec<Face>, f32) {
     let mut normals = Vec::with_capacity(12);
     for a in [-1.0, 1.0] {
         for b in [-1.0, 1.0] {
@@ -110,11 +112,16 @@ fn faces(verts: &[Vec3]) -> Vec<Face> {
             normals.push(Vec3::new(b, 0.0, a * PHI).normalize());
         }
     }
-    normals
+    let mut inradius: Option<f32> = None;
+    let faces = normals
         .into_iter()
         .map(|normal| {
             // The face's corners are the 5 vertices furthest along its normal.
             let distance = verts.iter().map(|v| v.dot(normal)).fold(f32::MIN, f32::max);
+            match inradius {
+                Some(r) => assert!((r - distance).abs() < 1e-4),
+                None => inradius = Some(distance),
+            }
             let mut corners: Vec<usize> = (0..verts.len())
                 .filter(|&i| (verts[i].dot(normal) - distance).abs() < 1e-3)
                 .collect();
@@ -131,9 +138,63 @@ fn faces(verts: &[Vec3]) -> Vec<Face> {
             corners.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
             Face {
                 normal,
-                distance,
                 corners: corners.try_into().unwrap(),
             }
         })
-        .collect()
+        .collect();
+    (faces, inradius.unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EDGE_LEN: f32 = 2.0 / PHI;
+
+    #[test]
+    fn has_the_expected_topology() {
+        let d = Dodecahedron::new();
+        assert_eq!(d.vertices.len(), 20);
+        assert_eq!(d.edges.len(), 30);
+        assert_eq!(d.faces.len(), 12);
+        assert!(d.faces.iter().all(|f| f.corners.len() == 5));
+    }
+
+    #[test]
+    fn all_edges_have_the_same_length() {
+        let d = Dodecahedron::new();
+        for &(a, b) in &d.edges {
+            let length = d.vertices[a].distance(d.vertices[b]);
+            assert!((length - EDGE_LEN).abs() < 1e-3, "edge length {length}");
+            // Every edge midpoint lies on the sphere through the face centers.
+            let midpoint = (d.vertices[a] + d.vertices[b]) / 2.0;
+            assert!((midpoint.length() - PHI).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn faces_are_unit_planes_with_five_coplanar_corners() {
+        let d = Dodecahedron::new();
+        for face in &d.faces {
+            assert!((face.normal.length() - 1.0).abs() < 1e-5);
+            for &corner in &face.corners {
+                let plane_distance = d.vertices[corner].dot(face.normal);
+                assert!((plane_distance - d.inradius).abs() < 1e-3);
+            }
+        }
+    }
+
+    #[test]
+    fn face_mesh_has_flat_pentagons() {
+        let d = Dodecahedron::new();
+        let mesh = d.face_mesh();
+        assert_eq!(mesh.count_vertices(), 60);
+        let indices = match mesh.indices().unwrap() {
+            Indices::U32(indices) => indices,
+            Indices::U16(_) => panic!("expected 32-bit indices"),
+        };
+        assert_eq!(indices.len(), 12 * 3 * 3);
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().len(), 60);
+        assert_eq!(mesh.attribute(Mesh::ATTRIBUTE_NORMAL).unwrap().len(), 60);
+    }
 }

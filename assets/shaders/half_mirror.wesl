@@ -8,7 +8,11 @@
 //!   - at every face met from inside, a fraction r is reflected back in and
 //!     (1 − r) leaves; whatever lies outside along that direction is seen
 //!     through the mirror;
-//!   - nodes, edges and lamps stop the ray.
+//!   - nodes, edges, LEDs and lamps stop the ray.
+//!
+//! The LEDs are 14 dots on the inner side of each edge (facing the center),
+//! evenly spaced between the edge's two nodes. Only their colors are passed in;
+//! their positions follow from the edge and the node and edge radii.
 //!
 //! Output is premultiplied: rgb is the light computed here, and alpha is
 //! 1 − (weight of the framebuffer behind). The framebuffer behind already holds
@@ -21,6 +25,11 @@ import bevy_pbr::render::{
 };
 
 const MAX_LAMPS: u32 = 16u;
+const LEDS_PER_EDGE: u32 = 14u;
+const LED_COUNT: u32 = 420u;
+/// LED radius relative to the edge radius. Below sin(dihedral angle / 2) ≈ 0.85,
+/// so an LED never pokes through the faces next to its edge.
+const LED_RADIUS_SCALE: f32 = 0.7;
 const NO_HIT: f32 = 1e30;
 const EPS: f32 = 1e-4;
 /// Stop tracing once this little light is left on the ray.
@@ -30,13 +39,16 @@ const KIND_NONE: u32 = 0u;
 const KIND_NODE: u32 = 1u;
 const KIND_EDGE: u32 = 2u;
 const KIND_LAMP: u32 = 3u;
+const KIND_LED: u32 = 4u;
 
 struct HalfMirror {
     vertices: array<vec4<f32>, 20>,
     edges: array<vec4<u32>, 30>,
+    edge_axes: array<vec4<f32>, 30>,
     planes: array<vec4<f32>, 12>,
     lamp_pos: array<vec4<f32>, MAX_LAMPS>,
     lamp_color: array<vec4<f32>, MAX_LAMPS>,
+    led_color: array<vec4<f32>, LED_COUNT>,
     background: vec4<f32>,
     headlight: vec4<f32>,
     node_color: vec4<f32>,
@@ -58,7 +70,7 @@ struct Hit {
 }
 
 /// Distance along the ray to where it enters the sphere, or NO_HIT.
-/// Rays starting inside the sphere don't count as hitting it.
+/// A ray starting inside the sphere returns where it exits.
 fn sphere(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, radius: f32) -> f32 {
     let oc = ro - center;
     let b = dot(oc, rd);
@@ -67,7 +79,13 @@ fn sphere(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, radius: f32) -> f32 {
     if h < 0.0 {
         return NO_HIT;
     }
-    let t = -b - sqrt(h);
+    let s = sqrt(h);
+    if c < 0.0 {
+        // The origin is inside: the near root is behind us, so use the far one.
+        let t = -b + s;
+        return select(NO_HIT, t, t > EPS);
+    }
+    let t = -b - s;
     return select(NO_HIT, t, t > EPS);
 }
 
@@ -82,6 +100,11 @@ fn capsule(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, radius: f
     let rdoa = dot(rd, oa);
     let oaoa = dot(oa, oa);
     let a = baba - bard * bard;
+    // A ray parallel to the axis cannot hit the cylinder's side, and dividing by
+    // `a` would produce inf/NaN. Only its rounded caps can be hit in that case.
+    if a <= 1e-8 {
+        return min(sphere(ro, rd, pa, radius), sphere(ro, rd, pb, radius));
+    }
     let b = baba * rdoa - baoa * bard;
     let c = baba * oaoa - baoa * baoa - radius * radius * baba;
     let h = b * b - a * c;
@@ -97,7 +120,52 @@ fn capsule(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, radius: f
     return sphere(ro, rd, select(pb, pa, y <= 0.0), radius);
 }
 
-/// Nearest node, edge or lamp along the ray.
+/// Nearest LED of edge `edge` (from node `a` to node `b`, direction `u`, length
+/// `len`) along the ray.
+///
+/// The edge's LEDs sit on a line parallel to it, so rather than testing all 14,
+/// find where the ray passes closest to that line and test the LEDs around there.
+fn edge_leds(
+    ro: vec3<f32>, rd: vec3<f32>, edge: u32, a: vec3<f32>, b: vec3<f32>, u: vec3<f32>, len: f32,
+) -> Hit {
+    var hit = Hit(NO_HIT, KIND_NONE, 0u);
+    let spacing = (len - 2.0 * m.node_radius) / f32(LEDS_PER_EDGE);
+    if spacing <= 0.0 || m.edge_radius <= 0.0 {
+        return hit;
+    }
+    // Keep LEDs distinct even when thick edges make the spacing smaller than the
+    // LED radius would otherwise be.
+    let radius = min(m.edge_radius * LED_RADIUS_SCALE, spacing * 0.45);
+    // The edge's midpoint points away from the center, so the inner side is opposite it.
+    let origin = a - normalize(a + b) * m.edge_radius;
+
+    // Closest approach of the ray's line to the LED line.
+    let w = ro - origin;
+    let n = cross(rd, u);
+    let nn = dot(n, n);
+    if nn > 1e-8 && abs(dot(w, n)) > radius * sqrt(nn) {
+        return hit; // passes too far from every LED of this edge
+    }
+    let b_ = dot(rd, u);
+    let along = select(dot(u, w), (dot(u, w) - b_ * dot(rd, w)) / (1.0 - b_ * b_), nn > 1e-8);
+    let nearest = i32(round((along - m.node_radius) / spacing - 0.5));
+
+    // Test every LED close enough to the ray to possibly be the nearest hit.
+    let span = 1 + i32(ceil(radius / spacing));
+    for (var k = nearest - span; k <= nearest + span; k++) {
+        if k < 0 || k >= i32(LEDS_PER_EDGE) {
+            continue;
+        }
+        let center = origin + u * (m.node_radius + (f32(k) + 0.5) * spacing);
+        let t = sphere(ro, rd, center, radius);
+        if t < hit.t {
+            hit = Hit(t, KIND_LED, edge * LEDS_PER_EDGE + u32(k));
+        }
+    }
+    return hit;
+}
+
+/// Nearest node, edge, LED or lamp along the ray.
 fn nearest_object(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
     var hit = Hit(NO_HIT, KIND_NONE, 0u);
     for (var i = 0u; i < 20u; i++) {
@@ -106,11 +174,26 @@ fn nearest_object(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
             hit = Hit(t, KIND_NODE, i);
         }
     }
+    // An edge and its LEDs lie within this distance of the edge's axis.
+    let reach = m.edge_radius * (1.0 + LED_RADIUS_SCALE);
     for (var i = 0u; i < 30u; i++) {
         let e = m.edges[i];
-        let t = capsule(ro, rd, m.vertices[e.x].xyz, m.vertices[e.y].xyz, m.edge_radius);
+        let a = m.vertices[e.x].xyz;
+        let axis = m.edge_axes[i];
+        // Cheap reject: the ray's line passes farther than `reach` from the axis line.
+        let n = cross(rd, axis.xyz);
+        let wn = dot(ro - a, n);
+        if wn * wn > reach * reach * dot(n, n) {
+            continue;
+        }
+        let b = m.vertices[e.y].xyz;
+        let t = capsule(ro, rd, a, b, m.edge_radius);
         if t < hit.t {
             hit = Hit(t, KIND_EDGE, i);
+        }
+        let led = edge_leds(ro, rd, i, a, b, axis.xyz, axis.w);
+        if led.t < hit.t {
+            hit = led;
         }
     }
     for (var i = 0u; i < min(m.lamp_count, MAX_LAMPS); i++) {
@@ -140,6 +223,9 @@ fn shade(hit: Hit, ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
     switch hit.kind {
         case KIND_LAMP: {
             return m.lamp_color[hit.index].rgb;
+        }
+        case KIND_LED: {
+            return m.led_color[hit.index].rgb;
         }
         case KIND_NODE: {
             let n = normalize(p - m.vertices[hit.index].xyz);

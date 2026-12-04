@@ -1,8 +1,10 @@
-//! A Feathers panel with sliders for the live-adjustable parameters in [`Config`].
+//! The on-screen UI: Bevy's FPS overlay in the top left corner and, below it, a
+//! Feathers panel with sliders for the live-adjustable parameters in [`Config`].
 //!
 //! The sliders only write to [`Config`]; `apply_config` in `main.rs` carries the
 //! changes over to the scene.
 
+use bevy::dev_tools::fps_overlay::{FpsOverlayConfig, FpsOverlayPlugin};
 use bevy::feathers::{
     FeathersPlugins,
     controls::FeathersSlider,
@@ -14,15 +16,37 @@ use bevy::feathers::{
 use bevy::prelude::*;
 use bevy::ui_widgets::{SliderPrecision, SliderStep, SliderValue, ValueChange};
 
-use crate::Config;
+use crate::{
+    Config, MAX_BOUNCES, MAX_EDGE_THICKNESS, MAX_NODE_RADIUS, MIN_EDGE_THICKNESS, MIN_NODE_RADIUS,
+};
+
+/// Font size of the FPS overlay (Bevy's default).
+const FPS_FONT_SIZE: f32 = 32.0;
+
+/// Bevy's FPS overlay hard-codes the frame-time graph to a 20 px font size,
+/// independently of the overlay text size.
+const FPS_GRAPH_FONT_SIZE: f32 = 20.0;
+
+/// The panel starts just below the FPS overlay, which is one line of text (Bevy's
+/// default line height is 1.2 × the font size) above a frame time graph that Bevy
+/// sizes at 2 × its own graph font size.
+const PANEL_TOP: f32 = FPS_FONT_SIZE * 1.2 + FPS_GRAPH_FONT_SIZE * 2.0 + 10.0;
 
 pub struct ControlsPlugin;
 
 impl Plugin for ControlsPlugin {
     fn build(&self, app: &mut App) {
-        app.add_plugins(FeathersPlugins)
-            .insert_resource(UiTheme(create_dark_theme()))
-            .add_systems(Startup, spawn_panel);
+        app.add_plugins((
+            FeathersPlugins,
+            FpsOverlayPlugin {
+                config: FpsOverlayConfig {
+                    text_config: TextFont::from_font_size(FPS_FONT_SIZE),
+                    ..default()
+                },
+            },
+        ))
+        .insert_resource(UiTheme(create_dark_theme()))
+        .add_systems(Startup, spawn_panel);
     }
 }
 
@@ -51,7 +75,7 @@ const PARAMS: &[Param] = &[
     Param {
         name: "Max bounces",
         min: 0.0,
-        max: 64.0,
+        max: MAX_BOUNCES as f32,
         step: 1.0,
         precision: 0,
         get: |c| c.bounces as f32,
@@ -59,8 +83,8 @@ const PARAMS: &[Param] = &[
     },
     Param {
         name: "Edge thickness",
-        min: 0.005,
-        max: 0.2,
+        min: MIN_EDGE_THICKNESS,
+        max: MAX_EDGE_THICKNESS,
         step: 0.005,
         precision: 3,
         get: |c| c.edge_thickness,
@@ -68,8 +92,8 @@ const PARAMS: &[Param] = &[
     },
     Param {
         name: "Node radius",
-        min: 0.02,
-        max: 0.3,
+        min: MIN_NODE_RADIUS,
+        max: MAX_NODE_RADIUS,
         step: 0.01,
         precision: 2,
         get: |c| c.node_radius,
@@ -86,8 +110,7 @@ fn spawn_panel(mut commands: Commands, cfg: Res<Config>) {
         Node {
             position_type: PositionType::Absolute,
             left: px(12),
-            // Below Bevy's FPS overlay (text and frame time graph) in the top left corner.
-            top: px(112),
+            top: px(PANEL_TOP),
             width: px(240),
             flex_direction: FlexDirection::Column,
             row_gap: px(8),
