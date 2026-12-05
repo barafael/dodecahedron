@@ -1,6 +1,7 @@
 //! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin,
 //! whose faces are inward-facing half-reflective mirrors (see `mirror.rs`), with
-//! colored LEDs along the inside of every edge (see `leds.rs`).
+//! colored LEDs along the inside of every edge. The LEDs cycle through a moving
+//! rainbow (see `leds.rs`).
 //!
 //! Controls:
 //!   - drag with the left mouse button to orbit the camera around the dodecahedron
@@ -203,7 +204,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((MirrorPlugin, ui::ControlsPlugin))
+        .add_plugins((MirrorPlugin, leds::LedsPlugin, ui::ControlsPlugin))
         .insert_resource(Config::from_args())
         .insert_resource(ClearColor(BACKGROUND))
         .insert_resource(GlobalAmbientLight {
@@ -247,18 +248,22 @@ fn setup(
         ));
     }
 
-    // Edges: a unit cylinder along +Y, scaled to thickness and length and rotated onto the edge.
-    let edge_mesh = meshes.add(Cylinder::new(0.5, 1.0));
+    // Edges: a unit cube stretched into a square bar along the edge, with one
+    // flat face pointing towards the center.
+    let edge_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     for &(i, j) in &dodeca.edges {
         let (a, b) = (verts[i], verts[j]);
-        let dir = b - a;
+        let dir = (b - a).normalize();
+        let outward = (a + b).normalize();
+        let tangent = dir.cross(outward).normalize();
+        let rotation = Quat::from_mat3(&Mat3::from_cols(tangent, dir, outward));
         commands.spawn((
             Mesh3d(edge_mesh.clone()),
             MeshMaterial3d(edge_mat.clone()),
             Transform {
                 translation: (a + b) / 2.0,
-                rotation: Quat::from_rotation_arc(Vec3::Y, dir.normalize()),
-                scale: Vec3::new(cfg.edge_thickness, dir.length(), cfg.edge_thickness),
+                rotation,
+                scale: Vec3::new(cfg.edge_thickness, a.distance(b), cfg.edge_thickness),
             },
             DodecaEdge,
         ));

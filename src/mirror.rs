@@ -153,7 +153,6 @@ pub struct MirrorPlugin;
 impl Plugin for MirrorPlugin {
     fn build(&self, app: &mut App) {
         app.add_plugins(MaterialPlugin::<HalfMirrorMaterial>::default())
-            .init_resource::<Leds>()
             .add_systems(Update, spawn_lamp_visuals)
             // Read `GlobalTransform`s after Bevy has propagated them this frame.
             .add_systems(

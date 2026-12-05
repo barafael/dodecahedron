@@ -10,9 +10,13 @@
 //!     through the mirror;
 //!   - nodes, edges, LEDs and lamps stop the ray.
 //!
-//! The LEDs are 14 dots on the inner side of each edge (facing the center),
-//! evenly spaced between the edge's two nodes. Only their colors are passed in;
-//! their positions follow from the edge and the node and edge radii.
+//! Edges are rectangular bars, not cylinders: their flat inner face (the one
+//! towards the center) hides the LEDs from the glancing rays that would
+//! otherwise see every dot a second time through an adjacent mirror.
+//!
+//! The LEDs are 14 dots on that inner face, evenly spaced between the edge's two
+//! nodes. Only their colors are passed in; their positions follow from the edge
+//! and the node and edge radii.
 //!
 //! Output is premultiplied: rgb is the light computed here, and alpha is
 //! 1 − (weight of the framebuffer behind). The framebuffer behind already holds
@@ -89,35 +93,63 @@ fn sphere(ro: vec3<f32>, rd: vec3<f32>, center: vec3<f32>, radius: f32) -> f32 {
     return select(NO_HIT, t, t > EPS);
 }
 
-/// Distance along the ray to where it enters the capsule (cylinder pa→pb with
-/// rounded ends), or NO_HIT. After Inigo Quilez.
-fn capsule(ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>, radius: f32) -> f32 {
+/// Distance along the ray to where it enters the rectangular bar from `pa` to
+/// `pb`, with half-width `half_width` tangentially and `half_depth` radially, or
+/// NO_HIT.
+fn bar_edge(
+    ro: vec3<f32>, rd: vec3<f32>, pa: vec3<f32>, pb: vec3<f32>,
+    half_width: f32, half_depth: f32,
+) -> f32 {
     let ba = pb - pa;
-    let oa = ro - pa;
-    let baba = dot(ba, ba);
-    let bard = dot(ba, rd);
-    let baoa = dot(ba, oa);
-    let rdoa = dot(rd, oa);
-    let oaoa = dot(oa, oa);
-    let a = baba - bard * bard;
-    // A ray parallel to the axis cannot hit the cylinder's side, and dividing by
-    // `a` would produce inf/NaN. Only its rounded caps can be hit in that case.
-    if a <= 1e-8 {
-        return min(sphere(ro, rd, pa, radius), sphere(ro, rd, pb, radius));
-    }
-    let b = baba * rdoa - baoa * bard;
-    let c = baba * oaoa - baoa * baoa - radius * radius * baba;
-    let h = b * b - a * c;
-    if h < 0.0 {
+    let len = length(ba);
+    if len <= 0.0 {
         return NO_HIT;
     }
-    let t = (-b - sqrt(h)) / a;
-    let y = baoa + t * bard;
-    if y > 0.0 && y < baba {
-        return select(NO_HIT, t, t > EPS);
+    let u = ba / len;
+    let outward = normalize(pa + pb);
+    let tangent = normalize(cross(u, outward));
+    let p = ro - (pa + pb) * 0.5;
+    let lo = vec3(dot(p, tangent), dot(p, u), dot(p, outward));
+    let ld = vec3(dot(rd, tangent), dot(rd, u), dot(rd, outward));
+    let half = vec3(half_width, len * 0.5, half_depth);
+    // Slab method. Dividing by zero gives ±inf, which min/max handle.
+    let inv = 1.0 / ld;
+    let t0 = (-half - lo) * inv;
+    let t1 = (half - lo) * inv;
+    let t_near = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), min(t0.z, t1.z));
+    let t_far = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), max(t0.z, t1.z));
+    if t_far <= EPS {
+        return NO_HIT;
     }
-    // Hit one of the rounded ends instead.
-    return sphere(ro, rd, select(pb, pa, y <= 0.0), radius);
+    if t_near > EPS {
+        return t_near;
+    }
+    // The ray starts inside the bar: use where it leaves.
+    return t_far;
+}
+
+/// Outward normal of the rectangular bar of edge `index` at point `p`.
+fn bar_normal(index: u32, p: vec3<f32>) -> vec3<f32> {
+    let e = m.edges[index];
+    let a = m.vertices[e.x].xyz;
+    let b = m.vertices[e.y].xyz;
+    let ba = b - a;
+    let u = ba / length(ba);
+    let outward = normalize(a + b);
+    let tangent = normalize(cross(u, outward));
+    let off = p - (a + b) * 0.5;
+    let local = vec3(dot(off, tangent), dot(off, u), dot(off, outward));
+    // The face whose slab the point is nearest to.
+    let dx = m.edge_radius - abs(local.x);
+    let dy = length(ba) * 0.5 - abs(local.y);
+    let dz = m.edge_radius - abs(local.z);
+    if dy < dx && dy < dz {
+        return u * sign(local.y);
+    }
+    if dz < dx {
+        return outward * sign(local.z);
+    }
+    return tangent * sign(local.x);
 }
 
 /// Nearest LED of edge `edge` (from node `a` to node `b`, direction `u`, length
@@ -187,7 +219,7 @@ fn nearest_object(ro: vec3<f32>, rd: vec3<f32>) -> Hit {
             continue;
         }
         let b = m.vertices[e.y].xyz;
-        let t = capsule(ro, rd, a, b, m.edge_radius);
+        let t = bar_edge(ro, rd, a, b, m.edge_radius, m.edge_radius);
         if t < hit.t {
             hit = Hit(t, KIND_EDGE, i);
         }
@@ -232,12 +264,7 @@ fn shade(hit: Hit, ro: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
             return m.node_color.rgb * irradiance(p, n);
         }
         case KIND_EDGE: {
-            let e = m.edges[hit.index];
-            let a = m.vertices[e.x].xyz;
-            let ba = m.vertices[e.y].xyz - a;
-            let closest = a + ba * clamp(dot(p - a, ba) / dot(ba, ba), 0.0, 1.0);
-            let n = normalize(p - closest);
-            return m.edge_color.rgb * irradiance(p, n);
+            return m.edge_color.rgb * irradiance(p, bar_normal(hit.index, p));
         }
         default: {
             return m.background.rgb;

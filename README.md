@@ -7,7 +7,8 @@ mirror" for a shape a real one cannot be built in.
 
 The dodecahedron's geometry (20 vertices, 30 edges, 12 faces) is derived at
 startup rather than hard-coded. The same descriptions are uploaded to the
-shader, where all intersections are computed analytically.
+shader, where all intersections are computed analytically. The LEDs animate
+through a rainbow that flows along the edges and spirals around the solid.
 
 ## Running
 
@@ -57,7 +58,7 @@ cargo run --release -- --edge-thickness 0.08 --reflectivity 0.85 --bounces 48
 | `src/main.rs` | App setup, configuration, camera, CLI parsing |
 | `src/geometry.rs` | Dodecahedron vertices, edges, faces, face mesh |
 | `src/mirror.rs` | Mirror material, lamp handling, scene uniform upload |
-| `src/leds.rs` | The 420 LED colors |
+| `src/leds.rs` | The 420 LED colors and their rainbow animation |
 | `src/ui.rs` | Feathers panel and FPS overlay |
 | `assets/shaders/half_mirror.wesl` | Ray-traced mirror shader |
 
