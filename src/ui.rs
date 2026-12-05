@@ -17,7 +17,8 @@ use bevy::prelude::*;
 use bevy::ui_widgets::{SliderPrecision, SliderStep, SliderValue, ValueChange};
 
 use crate::{
-    Config, MAX_BOUNCES, MAX_EDGE_THICKNESS, MAX_NODE_RADIUS, MIN_EDGE_THICKNESS, MIN_NODE_RADIUS,
+    Config, MAX_BOUNCES, MAX_EMISSION_SCALE, MAX_EMISSION_SPEED, MAX_EMISSION_STRENGTH,
+    MIN_EMISSION_SCALE, MIN_EMISSION_SPEED, MIN_EMISSION_STRENGTH,
 };
 
 /// Font size of the FPS overlay (Bevy's default).
@@ -82,22 +83,31 @@ const PARAMS: &[Param] = &[
         set: |c, v| c.bounces = v.round() as u32,
     },
     Param {
-        name: "Edge thickness",
-        min: MIN_EDGE_THICKNESS,
-        max: MAX_EDGE_THICKNESS,
-        step: 0.005,
-        precision: 3,
-        get: |c| c.edge_thickness,
-        set: |c, v| c.edge_thickness = v,
-    },
-    Param {
-        name: "Node radius",
-        min: MIN_NODE_RADIUS,
-        max: MAX_NODE_RADIUS,
+        name: "Light speed",
+        min: MIN_EMISSION_SPEED,
+        max: MAX_EMISSION_SPEED,
         step: 0.01,
         precision: 2,
-        get: |c| c.node_radius,
-        set: |c, v| c.node_radius = v,
+        get: |c| c.emission_speed,
+        set: |c, v| c.emission_speed = v,
+    },
+    Param {
+        name: "Pattern scale",
+        min: MIN_EMISSION_SCALE,
+        max: MAX_EMISSION_SCALE,
+        step: 0.05,
+        precision: 2,
+        get: |c| c.emission_scale,
+        set: |c, v| c.emission_scale = v,
+    },
+    Param {
+        name: "Brightness",
+        min: MIN_EMISSION_STRENGTH,
+        max: MAX_EMISSION_STRENGTH,
+        step: 0.05,
+        precision: 2,
+        get: |c| c.emission_strength,
+        set: |c, v| c.emission_strength = v,
     },
 ];
 

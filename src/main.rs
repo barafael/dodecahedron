@@ -1,32 +1,29 @@
-//! A static wireframe dodecahedron (gray nodes, black edges) centered at the origin,
-//! whose faces are inward-facing half-reflective mirrors (see `mirror.rs`), with
-//! colored LEDs along the inside of every edge. The LEDs cycle through a moving
-//! rainbow (see `leds.rs`).
+//! A sphere whose surface is a half-reflecting mirror and radiates light of a
+//! different color at every point (see `mirror.rs`). The glow is reflected
+//! repeatedly inside the sphere, so the surface's colors appear at many depths.
 //!
 //! Controls:
-//!   - drag with the left mouse button to orbit the camera around the dodecahedron
+//!   - drag with the left mouse button to orbit the camera around the sphere
 //!   - scroll to zoom in / out
 //!   - the frame rate is shown in the top left corner (Bevy's FPS overlay)
-//!   - the panel below it adjusts reflectivity, bounces, edge thickness and node radius
+//!   - the panel below it adjusts reflectivity, bounces and the light field
 //!
 //! Parameters can be set on the command line, e.g.:
-//!     cargo run -- --edge-thickness 0.08
+//!     cargo run -- --light-speed 0.4 --brightness 2.5
 
 use bevy::{
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     picking::{hover::HoverMap, pointer::PointerId},
+    post_process::bloom::Bloom,
     prelude::*,
 };
 
-mod geometry;
-mod leds;
 mod mirror;
 mod ui;
 
-use geometry::Dodecahedron;
-use mirror::{HalfMirrorMaterial, MirrorPlugin, MirrorSettings};
+use mirror::{SphereMirrorMaterial, SphereMirrorPlugin, SphereMirrorScene};
 
-/// Closest the camera may get to the origin (the dodecahedron's circumradius is √3 ≈ 1.73).
+/// Closest the camera may get to the origin (the sphere's radius is 1).
 const MIN_DISTANCE: f32 = 2.5;
 /// Farthest the camera may get from the origin.
 const MAX_DISTANCE: f32 = 40.0;
@@ -34,34 +31,35 @@ const MAX_DISTANCE: f32 = 40.0;
 // Live-adjustable parameter ranges. The UI sliders and the command-line parser
 // share these so they cannot drift apart.
 pub const MAX_BOUNCES: u32 = 64;
-pub const MIN_EDGE_THICKNESS: f32 = 0.005;
-pub const MAX_EDGE_THICKNESS: f32 = 0.2;
-pub const MIN_NODE_RADIUS: f32 = 0.02;
-pub const MAX_NODE_RADIUS: f32 = 0.3;
+pub const MIN_EMISSION_SPEED: f32 = 0.0;
+pub const MAX_EMISSION_SPEED: f32 = 2.0;
+pub const MIN_EMISSION_SCALE: f32 = 0.2;
+pub const MAX_EMISSION_SCALE: f32 = 6.0;
+pub const MIN_EMISSION_STRENGTH: f32 = 0.0;
+pub const MAX_EMISSION_STRENGTH: f32 = 5.0;
 const MIN_ROTATE_SPEED: f32 = 0.0001;
 const MAX_ROTATE_SPEED: f32 = 0.1;
 const MIN_ZOOM_SPEED: f32 = 0.001;
 const MAX_ZOOM_SPEED: f32 = 1.0;
 
 const USAGE: &str = "\
-Dodecahedron — drag to rotate, scroll to zoom
+Sphere mirror — drag to rotate, scroll to zoom
 
 Usage: dodecahedron [OPTIONS]
 
 Options:
-  --edge-thickness <f32>  Edge cylinder diameter (0.005..=0.2, default 0.05)
-  --node-radius <f32>     Node sphere radius (0.02..=0.3, default 0.1)
   --distance <f32>        Initial camera distance (2.5..=40, default 6)
   --rotate-speed <f32>    Radians per pixel of drag (default 0.008)
   --zoom-speed <f32>      Zoom exponent per scroll notch (default 0.1)
-  --reflectivity <f32>    Reflected fraction per face, 0..=1 (default 0.7)
+  --reflectivity <f32>    Reflected fraction per hit, 0..=1 (default 0.78)
   --bounces <u32>         Maximum traced reflections, 0..=64 (default 32)
+  --light-speed <f32>     Color field speed (0..=2, default 0.25)
+  --pattern-scale <f32>   Spatial frequency of the colors (0.2..=6, default 1.6)
+  --brightness <f32>      Emitted light strength (0..=5, default 1.8)
   -h, --help              Print this help
 ";
 
-const BACKGROUND: Color = Color::srgb(0.02, 0.02, 0.025);
-const NODE_COLOR: Color = Color::srgb(0.55, 0.55, 0.55);
-const EDGE_COLOR: Color = Color::BLACK;
+const BACKGROUND: Color = Color::srgb(0.01, 0.01, 0.015);
 
 /// Pixel-based scroll deltas (touchpads) are divided by this to get "notches".
 const PIXELS_PER_NOTCH: f32 = 40.0;
@@ -69,40 +67,41 @@ const PIXELS_PER_NOTCH: f32 = 40.0;
 /// Tunable parameters for the scene.
 #[derive(Resource, Clone, Debug)]
 struct Config {
-    /// Diameter of the edge cylinders (world units).
-    edge_thickness: f32,
-    /// Radius of the node spheres (world units).
-    node_radius: f32,
     /// Initial distance from the camera to the origin.
     distance: f32,
     /// Camera rotation per pixel of mouse drag (radians).
     rotate_speed: f32,
     /// Zoom factor per scroll notch: each notch scales the distance by e^(∓zoom_speed).
     zoom_speed: f32,
-    /// Fraction of light the faces reflect back inwards, 0..=1; the rest passes through.
+    /// Fraction of light the surface reflects, 0..=1; the rest passes through.
     reflectivity: f32,
-    /// Maximum number of reflections traced inside the dodecahedron.
+    /// Maximum number of reflections traced inside the sphere.
     bounces: u32,
+    /// How fast the color field moves, in turns per second.
+    emission_speed: f32,
+    /// Spatial frequency of the color field.
+    emission_scale: f32,
+    /// Linear brightness of the emitted light.
+    emission_strength: f32,
 }
 
-// TODO: use better_default crate
 impl Default for Config {
     fn default() -> Self {
         Self {
-            edge_thickness: 0.05,
-            node_radius: 0.1,
             distance: 6.0,
             rotate_speed: 0.008,
             zoom_speed: 0.1,
-            reflectivity: 0.7,
+            reflectivity: 0.78,
             bounces: 32,
+            emission_speed: 0.25,
+            emission_scale: 1.6,
+            emission_strength: 1.8,
         }
     }
 }
 
 impl Config {
-    /// Read overrides from the command line (`--edge-thickness <f32>`, etc.).
-    // TODO: whew, definitely use clap here. Gazooks.
+    /// Read overrides from the command line (`--light-speed <f32>`, etc.).
     fn from_args() -> Self {
         fn value<T: std::str::FromStr>(flag: &str, v: Option<String>) -> T {
             v.and_then(|v| v.parse().ok()).unwrap_or_else(|| {
@@ -119,13 +118,14 @@ impl Config {
             }
             let v = args.next();
             match flag.as_str() {
-                "--edge-thickness" => cfg.edge_thickness = value(&flag, v),
-                "--node-radius" => cfg.node_radius = value(&flag, v),
                 "--distance" => cfg.distance = value(&flag, v),
                 "--rotate-speed" => cfg.rotate_speed = value(&flag, v),
                 "--zoom-speed" => cfg.zoom_speed = value(&flag, v),
                 "--reflectivity" => cfg.reflectivity = value(&flag, v),
                 "--bounces" => cfg.bounces = value(&flag, v),
+                "--light-speed" => cfg.emission_speed = value(&flag, v),
+                "--pattern-scale" => cfg.emission_scale = value(&flag, v),
+                "--brightness" => cfg.emission_strength = value(&flag, v),
                 other => {
                     eprintln!("unknown argument: {other}");
                     std::process::exit(2);
@@ -140,18 +140,6 @@ impl Config {
     /// (e.g. `NaN` or `inf`) fall back to their defaults.
     fn sanitize(&mut self) {
         let defaults = Self::default();
-        self.edge_thickness = clamp_finite(
-            self.edge_thickness,
-            MIN_EDGE_THICKNESS,
-            MAX_EDGE_THICKNESS,
-            defaults.edge_thickness,
-        );
-        self.node_radius = clamp_finite(
-            self.node_radius,
-            MIN_NODE_RADIUS,
-            MAX_NODE_RADIUS,
-            defaults.node_radius,
-        );
         self.distance = clamp_finite(self.distance, MIN_DISTANCE, MAX_DISTANCE, defaults.distance);
         self.rotate_speed = clamp_finite(
             self.rotate_speed,
@@ -167,6 +155,24 @@ impl Config {
         );
         self.reflectivity = clamp_finite(self.reflectivity, 0.0, 1.0, defaults.reflectivity);
         self.bounces = self.bounces.min(MAX_BOUNCES);
+        self.emission_speed = clamp_finite(
+            self.emission_speed,
+            MIN_EMISSION_SPEED,
+            MAX_EMISSION_SPEED,
+            defaults.emission_speed,
+        );
+        self.emission_scale = clamp_finite(
+            self.emission_scale,
+            MIN_EMISSION_SCALE,
+            MAX_EMISSION_SCALE,
+            defaults.emission_scale,
+        );
+        self.emission_strength = clamp_finite(
+            self.emission_strength,
+            MIN_EMISSION_STRENGTH,
+            MAX_EMISSION_STRENGTH,
+            defaults.emission_strength,
+        );
     }
 }
 
@@ -186,31 +192,18 @@ struct OrbitCamera {
     distance: f32,
 }
 
-/// Marks the node spheres (unit radius, scaled by `Config::node_radius`).
-#[derive(Component)]
-struct DodecaNode;
-
-/// Marks the edge cylinders (unit diameter and length, scaled to the edge).
-#[derive(Component)]
-struct DodecaEdge;
-
-// TODO: add a fine coordinate system grid on the ground plane.
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "Dodecahedron — drag to rotate, scroll to zoom".into(),
+                title: "Sphere mirror — drag to rotate, scroll to zoom".into(),
                 ..default()
             }),
             ..default()
         }))
-        .add_plugins((MirrorPlugin, leds::LedsPlugin, ui::ControlsPlugin))
+        .add_plugins((SphereMirrorPlugin, ui::ControlsPlugin))
         .insert_resource(Config::from_args())
         .insert_resource(ClearColor(BACKGROUND))
-        .insert_resource(GlobalAmbientLight {
-            brightness: 400.0,
-            ..default()
-        })
         .add_systems(Startup, setup)
         .add_systems(Update, (orbit_controls, apply_config))
         .run();
@@ -220,116 +213,54 @@ fn setup(
     mut commands: Commands,
     cfg: Res<Config>,
     mut meshes: ResMut<Assets<Mesh>>,
-    mut materials: ResMut<Assets<StandardMaterial>>,
-    mut mirror_materials: ResMut<Assets<HalfMirrorMaterial>>,
+    mut materials: ResMut<Assets<SphereMirrorMaterial>>,
 ) {
-    let dodeca = Dodecahedron::new();
-    let verts = &dodeca.vertices;
-
-    let node_mesh = meshes.add(Sphere::new(1.0).mesh().ico(3).unwrap());
-    let node_mat = materials.add(StandardMaterial {
-        base_color: NODE_COLOR,
-        perceptual_roughness: 0.6,
-        ..default()
-    });
-    let edge_mat = materials.add(StandardMaterial {
-        base_color: EDGE_COLOR,
-        perceptual_roughness: 0.8,
-        ..default()
-    });
-
-    // Nodes
-    for &p in verts {
-        commands.spawn((
-            Mesh3d(node_mesh.clone()),
-            MeshMaterial3d(node_mat.clone()),
-            Transform::from_translation(p).with_scale(Vec3::splat(cfg.node_radius)),
-            DodecaNode,
-        ));
-    }
-
-    // Edges: a unit cube stretched into a square bar along the edge, with one
-    // flat face pointing towards the center.
-    let edge_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
-    for &(i, j) in &dodeca.edges {
-        let (a, b) = (verts[i], verts[j]);
-        let dir = (b - a).normalize();
-        let outward = (a + b).normalize();
-        let tangent = dir.cross(outward).normalize();
-        let rotation = Quat::from_mat3(&Mat3::from_cols(tangent, dir, outward));
-        commands.spawn((
-            Mesh3d(edge_mesh.clone()),
-            MeshMaterial3d(edge_mat.clone()),
-            Transform {
-                translation: (a + b) / 2.0,
-                rotation,
-                scale: Vec3::new(cfg.edge_thickness, a.distance(b), cfg.edge_thickness),
-            },
-            DodecaEdge,
-        ));
-    }
-
-    // Faces: inward-facing half-mirrors, ray-traced in the shader.
     commands.spawn((
-        Mesh3d(meshes.add(dodeca.face_mesh())),
-        MeshMaterial3d(mirror_materials.add(HalfMirrorMaterial::new(
-            &dodeca,
-            &MirrorSettings {
-                reflectivity: cfg.reflectivity,
-                max_bounces: cfg.bounces,
-                edge_radius: cfg.edge_thickness / 2.0,
-                node_radius: cfg.node_radius,
-                node_color: NODE_COLOR,
-                edge_color: EDGE_COLOR,
-                background: BACKGROUND,
-            },
-        ))),
+        // RADIUS in the shader must match this scale.
+        Mesh3d(meshes.add(Sphere::new(1.0).mesh().ico(5).unwrap())),
+        MeshMaterial3d(materials.add(SphereMirrorMaterial {
+            scene: mirror_scene(&cfg),
+        })),
     ));
 
     let distance = cfg.distance.clamp(MIN_DISTANCE, MAX_DISTANCE);
-    commands
-        .spawn((
-            Camera3d::default(),
-            OrbitCamera { distance },
-            Transform::from_translation(Vec3::new(3.0, 1.0, 0.0).normalize() * distance)
-                .looking_at(Vec3::ZERO, Vec3::Y),
-        ))
-        // The light is attached to the camera (shining from its upper right), so the
-        // dodecahedron is lit the same way whichever side you look at it from.
-        .with_child((
-            DirectionalLight {
-                illuminance: 8_000.0,
-                ..default()
-            },
-            Transform::default().looking_to(Vec3::new(-0.4, -0.6, -1.0), Vec3::Y),
-        ));
+    commands.spawn((
+        Camera3d::default(),
+        OrbitCamera { distance },
+        Transform::from_translation(Vec3::new(3.0, 1.0, 0.0).normalize() * distance)
+            .looking_at(Vec3::ZERO, Vec3::Y),
+        // The emission is HDR, so a little bloom makes it read as light.
+        Bloom {
+            intensity: 0.2,
+            ..Bloom::NATURAL
+        },
+    ));
 }
 
-/// Carries changes made to [`Config`] (e.g. from the UI) over to the scene.
+/// The uniform the shader reads, built from the current configuration.
+fn mirror_scene(cfg: &Config) -> SphereMirrorScene {
+    SphereMirrorScene {
+        background: Vec4::from_array(BACKGROUND.to_linear().to_f32_array()),
+        reflectivity: cfg.reflectivity.clamp(0.0, 1.0),
+        emission_speed: cfg.emission_speed,
+        emission_scale: cfg.emission_scale,
+        emission_strength: cfg.emission_strength,
+        max_bounces: cfg.bounces.min(MAX_BOUNCES),
+    }
+}
+
+/// Carries changes made to [`Config`] (e.g. from the UI) over to the material.
 fn apply_config(
     cfg: Res<Config>,
-    mut nodes: Query<&mut Transform, (With<DodecaNode>, Without<DodecaEdge>)>,
-    mut edges: Query<&mut Transform, (With<DodecaEdge>, Without<DodecaNode>)>,
-    mirrors: Query<&MeshMaterial3d<HalfMirrorMaterial>>,
-    mut mirror_materials: ResMut<Assets<HalfMirrorMaterial>>,
+    mirrors: Query<&MeshMaterial3d<SphereMirrorMaterial>>,
+    mut materials: ResMut<Assets<SphereMirrorMaterial>>,
 ) {
     if !cfg.is_changed() {
         return;
     }
-    for mut t in &mut nodes {
-        t.scale = Vec3::splat(cfg.node_radius);
-    }
-    for mut t in &mut edges {
-        t.scale.x = cfg.edge_thickness;
-        t.scale.z = cfg.edge_thickness;
-    }
     for handle in &mirrors {
-        if let Some(mut material) = mirror_materials.get_mut(&handle.0) {
-            let scene = &mut material.scene;
-            scene.reflectivity = cfg.reflectivity.clamp(0.0, 1.0);
-            scene.max_bounces = cfg.bounces.min(MAX_BOUNCES);
-            scene.edge_radius = cfg.edge_thickness / 2.0;
-            scene.node_radius = cfg.node_radius;
+        if let Some(mut material) = materials.get_mut(&handle.0) {
+            material.scene = mirror_scene(&cfg);
         }
     }
 }
@@ -345,7 +276,7 @@ fn pointer_over_ui(hover_map: &HoverMap, ui_nodes: &Query<(), With<Node>>) -> bo
 
 /// Left-drag rotates the camera around the origin, scrolling changes its distance.
 /// Drags that start on the UI panel, and scrolling over it, are left to the UI.
-/// The dodecahedron itself is never touched.
+/// The sphere itself is never touched.
 // Bevy systems take their parameters as arguments; this one legitimately needs all eight.
 #[allow(clippy::too_many_arguments)]
 fn orbit_controls(
@@ -378,7 +309,7 @@ fn orbit_controls(
     for (mut transform, mut orbit) in &mut cams {
         if drag != Vec2::ZERO {
             // Rotate about the camera's own up and right axes rather than the world's,
-            // so there are no poles and the dodecahedron can be viewed from any angle.
+            // so there are no poles and the sphere can be viewed from any angle.
             let yaw = Quat::from_rotation_y(-drag.x * cfg.rotate_speed);
             let pitch = Quat::from_rotation_x(-drag.y * cfg.rotate_speed);
             transform.rotation = (transform.rotation * yaw * pitch).normalize();
@@ -398,13 +329,14 @@ mod tests {
 
     fn out_of_range_config() -> Config {
         Config {
-            edge_thickness: 10.0,
-            node_radius: 0.0,
             distance: 1.0,
             rotate_speed: -1.0,
             zoom_speed: 100.0,
             reflectivity: 2.0,
             bounces: 999,
+            emission_speed: 100.0,
+            emission_scale: 0.0,
+            emission_strength: -3.0,
         }
     }
 
@@ -413,35 +345,38 @@ mod tests {
         let mut cfg = out_of_range_config();
         cfg.sanitize();
 
-        assert_eq!(cfg.edge_thickness, MAX_EDGE_THICKNESS);
-        assert_eq!(cfg.node_radius, MIN_NODE_RADIUS);
         assert_eq!(cfg.distance, MIN_DISTANCE);
         assert_eq!(cfg.rotate_speed, MIN_ROTATE_SPEED);
         assert_eq!(cfg.zoom_speed, MAX_ZOOM_SPEED);
         assert_eq!(cfg.reflectivity, 1.0);
         assert_eq!(cfg.bounces, MAX_BOUNCES);
+        assert_eq!(cfg.emission_speed, MAX_EMISSION_SPEED);
+        assert_eq!(cfg.emission_scale, MIN_EMISSION_SCALE);
+        assert_eq!(cfg.emission_strength, MIN_EMISSION_STRENGTH);
     }
 
     #[test]
     fn sanitize_replaces_non_finite_values_with_defaults() {
         let defaults = Config::default();
         let mut cfg = Config {
-            edge_thickness: f32::NAN,
-            node_radius: f32::INFINITY,
             distance: f32::NEG_INFINITY,
             rotate_speed: f32::NAN,
             zoom_speed: f32::INFINITY,
             reflectivity: f32::NAN,
             bounces: 0,
+            emission_speed: f32::NAN,
+            emission_scale: f32::INFINITY,
+            emission_strength: f32::NEG_INFINITY,
         };
         cfg.sanitize();
 
-        assert_eq!(cfg.edge_thickness, defaults.edge_thickness);
-        assert_eq!(cfg.node_radius, defaults.node_radius);
         assert_eq!(cfg.distance, defaults.distance);
         assert_eq!(cfg.rotate_speed, defaults.rotate_speed);
         assert_eq!(cfg.zoom_speed, defaults.zoom_speed);
         assert_eq!(cfg.reflectivity, defaults.reflectivity);
         assert_eq!(cfg.bounces, 0);
+        assert_eq!(cfg.emission_speed, defaults.emission_speed);
+        assert_eq!(cfg.emission_scale, defaults.emission_scale);
+        assert_eq!(cfg.emission_strength, defaults.emission_strength);
     }
 }
