@@ -5,6 +5,9 @@ mirrors. A custom WESL fragment shader traces rays inside the solid, so the
 nodes, edges, LEDs and lamps appear reflected repeatedly — an exact "infinity
 mirror" for a shape a real one cannot be built in.
 
+**Live demo:** <https://barafael.github.io/dodecahedron/> — and a sphere
+variant at <https://barafael.github.io/dodecahedron/sphere/>.
+
 The dodecahedron's geometry (20 vertices, 30 edges, 12 faces) is derived at
 startup rather than hard-coded. The same descriptions are uploaded to the
 shader, where all intersections are computed analytically. The LEDs animate
@@ -18,6 +21,17 @@ Requires a stable Rust toolchain and a GPU/driver that supports WESL shaders
 ```sh
 cargo run --release
 ```
+
+The sphere variant is a separate binary:
+
+```sh
+cargo run --release --bin sphere
+```
+
+Its surface is a half-reflecting mirror that also radiates a smoothly flowing
+color field, so the glow repeats at many depths. It takes `--reflectivity`,
+`--bounces`, `--light-speed`, `--pattern-scale`, `--brightness`, `--distance`,
+`--rotate-speed` and `--zoom-speed` (see `--help`).
 
 Debug builds optimize dependencies but leave this crate at `opt-level = 1`.
 The shader is expensive, so use `--release` for a representative frame rate.
@@ -51,6 +65,22 @@ For example:
 cargo run --release -- --edge-thickness 0.08 --reflectivity 0.85 --bounces 48
 ```
 
+## Web build
+
+`web/build.sh` builds both binaries for `wasm32-unknown-unknown` (WebGL2) into
+`dist/` — the dodecahedron at the root, the sphere under `dist/sphere/`. It
+needs `wasm-bindgen-cli` at the version in `Cargo.lock`, and uses `wasm-opt`
+when available.
+
+```sh
+rustup target add wasm32-unknown-unknown
+./web/build.sh
+python3 -m http.server -d dist
+```
+
+The `Pages` workflow runs this on every push to `main` and deploys `dist/` to
+GitHub Pages. Command-line parameters are not available on the web.
+
 ## Layout
 
 | File | Purpose |
@@ -61,6 +91,9 @@ cargo run --release -- --edge-thickness 0.08 --reflectivity 0.85 --bounces 48
 | `src/leds.rs` | The 420 LED colors and their rainbow animation |
 | `src/ui.rs` | Feathers panel and FPS overlay |
 | `assets/shaders/half_mirror.wesl` | Ray-traced mirror shader |
+| `src/bin/sphere/` | Sphere variant: app, material, panel |
+| `assets/shaders/sphere_mirror.wesl` | Ray-traced emissive sphere mirror |
+| `web/` | HTML shell and web build script |
 
 ## Checks
 

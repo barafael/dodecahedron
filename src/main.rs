@@ -13,6 +13,7 @@
 //!     cargo run -- --edge-thickness 0.08
 
 use bevy::{
+    asset::AssetMetaCheck,
     input::mouse::{AccumulatedMouseMotion, AccumulatedMouseScroll, MouseScrollUnit},
     picking::{hover::HoverMap, pointer::PointerId},
     prelude::*,
@@ -197,13 +198,24 @@ struct DodecaEdge;
 // TODO: add a fine coordinate system grid on the ground plane.
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "Dodecahedron — drag to rotate, scroll to zoom".into(),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        title: "Dodecahedron — drag to rotate, scroll to zoom".into(),
+                        // On the web, render into the page's canvas and keep it sized to the window.
+                        canvas: Some("#bevy".into()),
+                        fit_canvas_to_parent: true,
+                        ..default()
+                    }),
+                    ..default()
+                })
+                // Static hosts (e.g. GitHub Pages) serve no `.meta` files; do not ask for them.
+                .set(AssetPlugin {
+                    meta_check: AssetMetaCheck::Never,
+                    ..default()
+                }),
+        )
         .add_plugins((MirrorPlugin, leds::LedsPlugin, ui::ControlsPlugin))
         .insert_resource(Config::from_args())
         .insert_resource(ClearColor(BACKGROUND))
