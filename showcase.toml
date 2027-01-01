@@ -1,0 +1,3 @@
+tagline = "An infinity-mirror dodecahedron, ray-traced in the browser"
+blurb = "Orbit a wireframe dodecahedron with half-mirror faces and tune its reflections, or switch to the sphere variant. Built with Rust and Bevy, with the reflections traced in a WESL shader."
+tags = ["graphics", "visualization"]
